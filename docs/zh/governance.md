@@ -18,8 +18,8 @@ IsolView 采用受 **SQLite** 启发的开源治理原则：**开放源码供公
 | 范围 | 许可证 |
 | --- | --- |
 | 内核子系统（`fs/isolview/`、`kernel/isolation*.c`）、集成补丁与配套工具自有代码 | `GPL-2.0-only` |
-| Android 管理端（`com.isolview.manager`）与 Rust 存储守护进程（`isolview-storage`）自有代码及测试 | `AGPL-3.0-only` |
-| 修改版 `fuser`（`0.22.0`，位于 `android-app/storage/vendor/fuser`） | `MIT` |
+| Android 管理端（`com.isolview.manager`）、Rust 存储守护进程（`isolview-storage`）及 `fuser` 中 IsolView 新增的 Android Backing 回复方法与测试 | `AGPL-3.0-only` |
+| 上游 `fuser`（`0.22.0`，位于 `android-app/storage/vendor/fuser`）原有代码 | `MIT` |
 | 改编的液态玻璃前端组件（`AndroidLiquidGlass` / `Shapes`） | `Apache-2.0` |
 
 ## 免责声明

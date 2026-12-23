@@ -13,11 +13,11 @@ IsolView 在 **零 AOSP Framework 修改** 的前提下，直接在 Android 14 G
 
 | 层级 | 实现位置 | 核心职责 |
 | --- | --- | --- |
-| 内核 VFS 层 | `fs/isolview/` | 统一根实例与逻辑区域、`iso_node`/`iso_object` 分离、Base / Delta / Forward 路径解析 |
+| 内核 VFS 层 | `fs/isolview/` | 统一根实例与逻辑区域、`iso_node`/`iso_object` 分离（独立 `isolview_node` 64 B / `isolview_obj` 344 B slab 缓存）、可选 `CONFIG_ISOLVIEW_DEBUG` 锁序/睡眠守卫、Base / Delta / Forward 路径解析 |
 | 接入与控制面 | `kernel/isolation*.c`、`kernel/sys.c` | `/proc/isolation/*` 七个控制接口，以及 Zygote 子进程 `setresuid()` 命名空间切入 |
 | 轻量进程视图门控 | `kernel/nsproxy.c`、`kernel/pid.c` | 在不破坏宿主 PID 空间的前提下，通过 `find_vpid` / `find_task_by_vpid` 实施视图级 PID 可见性过滤 |
 | 外部存储守护进程 | Rust `isolview-storage` | 基于修改版 `fuser` 提供每视图独立 `/storage/emulated` 挂载（支持 `fuse-bpf` Backing、F2FS Casefold 与项目配额） |
-| 控制管理端 | Kotlin / Jetpack Compose | 命名视图方案规划、基线编辑、装配执行与内核状态诊断（`com.isolview.manager`） |
+| 控制管理端 | Kotlin / Jetpack Compose | 命名视图方案规划、基线编辑、装配执行与内核状态诊断（`com.isolview.manager`，`v0.2.0-preview`，多语言支持，101 项单元测试） |
 
 ## 三层存储模型（无 Copy-Up）
 
@@ -40,6 +40,8 @@ IsolView 在 **零 AOSP Framework 修改** 的前提下，直接在 Android 14 G
 | `uts` | `0200` | 写入视图内 `uname(2)` 回放用的冻结内核版本串 |
 | `status` | `0400` | 只读查看已注册视图、活跃 `isolview` 实例与挂载选项 |
 | `events` | `0400` | 只读输出触发与命名空间切入事件日志 |
+
+同时通过 `/sys/module/isolview/parameters/live_objects` 与 `/sys/module/isolview/parameters/live_nodes` 暴露实时对象与节点计数，便于瞬态回收与泄漏验证。
 
 ## 明确的使用与安全边界
 

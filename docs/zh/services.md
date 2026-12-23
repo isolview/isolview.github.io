@@ -13,7 +13,7 @@ IsolView 开放源码供公开审计与研究复现。由于不同厂商机型�
 
 | 路线 | 内核版本与环境 | 状态 |
 | --- | --- | --- |
-| 主参考基线（`#176`） | Android 14 GKI Linux `6.1.172`（`android14-6.1-2026-06`，ARM64 / Pixel 8 Pro） | 活跃维护 |
+| 主参考基线（`#190` · `v0.2.0-preview`） | Android 14 GKI Linux `6.1.172`（`android14-6.1-2026-06`，ARM64 / Pixel 8 Pro，`CONFIG_ISOLVIEW_DEBUG=n`） | 活跃维护 |
 | 定向 GKI 分支 | 具备完整可编译源码树的厂商 / AOSP GKI `6.1+` 衍生内核 | 按需评估 |
 
 ## 可承接服务范围

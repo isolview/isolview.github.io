@@ -112,6 +112,9 @@ We publish paired host-vs-view microbenchmarks rather than cherry-picked numbers
 - **What regressed in `#176` (Dec 22, 2026) and is actively tracked:**
   - `/data/local/tmp` `open+close` regressed from 3.988 µs (1.849×) to **17.863 µs (8.000×)**.
   - `Download` (via `isolview-storage` FUSE path) showed **268.171×** on repeated `stat` (421.021 µs) and **51.431×** on 4 KiB positional writes (59.876 µs), even as `open+close` and `create4K` ran faster than host (0.416× and 0.389×).
+- **`#190` production build & stress verification (Dec 23, 2026 · `v0.2.0-preview`, `CONFIG_ISOLVIEW_DEBUG=n`):**
+  - On `/data/local/tmp`, `data_dir64` improved from 19.185 µs to **13.957 µs (0.529×)**, open-file `data_pread4K` matched host at **0.570 µs (1.000×)**, `data_open` measured **18.473 µs (8.648×)**, and same-name batch drift was **0.35%**.
+  - Dedicated `isolview_obj` (344 B) and `isolview_node` (64 B) slab caches passed 6 multi-threaded concurrency, VFS protocol, and transient-reclaim stress suites back-to-back (`TOTAL FAILS: 0`), with **exact `+0` delta** on `live_objects`/`live_nodes` in Round 2 (shared `wdir`, after double `drop_caches`) and zero `isolview`, `SLUB`, `BUG`, or `lockdep` warnings in `dmesg`. See the [full `#190` benchmark & stress report](https://github.com/BaoMaoCat/isolview/blob/0a4869664d7de9a33dbd9a0ad8e154eb7456a36f/docs/benchmarks/2026-12-23/README.md).
 
 Full raw CSVs, measurement tools, and kernel patch series are open for inspection in the [IsolView repository](https://github.com/BaoMaoCat/isolview).
 

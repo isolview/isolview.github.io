@@ -13,7 +13,7 @@ Instead, fixed-scope engineering support is available for security researchers, 
 
 | Track | Kernel Line | Status |
 | --- | --- | --- |
-| Primary Reference (`#176`) | Android 14 GKI Linux `6.1.172` (`android14-6.1-2026-06`, ARM64 / Pixel 8 Pro) | Active |
+| Primary Reference (`#190` · `v0.2.0-preview`) | Android 14 GKI Linux `6.1.172` (`android14-6.1-2026-06`, ARM64 / Pixel 8 Pro, `CONFIG_ISOLVIEW_DEBUG=n`) | Active |
 | Custom GKI Branches | Vendor / AOSP GKI `6.1+` trees with complete buildable kernel source | On Request |
 
 ## Engineering Services

@@ -13,11 +13,11 @@ IsolView implements an allowlist-driven filesystem view and write-layer isolatio
 
 | Layer | Implementation | Responsibility |
 | --- | --- | --- |
-| Kernel VFS | `fs/isolview/` | Unified root view & logical regions, `iso_node`/`iso_object` separation, Base / Delta / Forward resolution |
+| Kernel VFS | `fs/isolview/` | Unified root view & logical regions, `iso_node`/`iso_object` separation (dedicated `isolview_node` 64 B / `isolview_obj` 344 B slab caches), optional `CONFIG_ISOLVIEW_DEBUG` lock-order/sleep guards, Base / Delta / Forward resolution |
 | Entry & Control Plane | `kernel/isolation*.c`, `kernel/sys.c` | `/proc/isolation/*` (7 interfaces) and `setresuid()` mount-namespace switching for Zygote children |
 | Process View Gate | `kernel/nsproxy.c`, `kernel/pid.c` | Lightweight view-scoped PID visibility gating (`find_vpid` / `find_task_by_vpid`) without breaking host PID space |
 | External Storage Daemon | Rust `isolview-storage` | Per-view `/storage/emulated` FUSE mount with modified `fuser` (`fuse-bpf` Backing, F2FS Casefold, project quotas) |
-| Control Surface | Kotlin / Jetpack Compose | Named view planning, baseline editing, assembly execution, and kernel diagnostics (`com.isolview.manager`) |
+| Control Surface | Kotlin / Jetpack Compose | Named view planning, baseline editing, assembly execution, and kernel diagnostics (`com.isolview.manager`, `v0.2.0-preview`, multi-language, 101 unit tests) |
 
 ## Three-Layer Storage Model (No Copy-Up)
 
@@ -40,6 +40,8 @@ Instead of isolating apps inside a separate Linux `PID_NS`—which conflicts wit
 | `uts` | `0200` | Supply frozen `uname(2)` release string for view readers |
 | `status` | `0400` | Inspect active views, mounted `isolview` instances, and options |
 | `events` | `0400` | Read trigger and namespace-switch event log |
+
+Live slab allocation counters are also exposed via `/sys/module/isolview/parameters/live_objects` and `/sys/module/isolview/parameters/live_nodes` for leak and transient-reclaim verification.
 
 ## Explicit Security & Operational Boundaries
 

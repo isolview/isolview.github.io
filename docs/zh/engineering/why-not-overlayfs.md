@@ -105,6 +105,9 @@ IsolView 选择了一条更克制的折中路径：
 - **`#176` 已记录的性能回退与待定位项（2026-12-22）：**
   - `/data/local/tmp` 预热后的打开再关闭从 3.988 µs（1.849×）回退至 **17.863 µs（8.000×）**。
   - `Download`（经由 `isolview-storage` FUSE 路径）重复 `stat` 与 4 KiB 定位写分别达到宿主的 **268.171×（421.021 µs）** 与 **51.431×（59.876 µs）**，而同路径打开关闭和建写删反而快于宿主（0.416× / 0.389×）。
+- **`#190` 生产态构建与并发压测验证（2026-12-23 · `v0.2.0-preview`，`CONFIG_ISOLVIEW_DEBUG=n`）：**
+  - `/data/local/tmp` 中 `data_dir64` 从 19.185 µs 降至 **13.957 µs（0.529×）**，已打开文件 `data_pread4K` 与宿主持平（**0.570 µs，1.000×**），`data_open` 为 **18.473 µs（8.648×）**，同名批测漂移 **0.35%**。
+  - 独立 `isolview_obj`（344 B）与 `isolview_node`（64 B）slab 缓存连续两轮通过 6 套多线程并发、VFS 协议与瞬态回收压测（`TOTAL FAILS: 0`），共享 `wdir` 第 2 轮双次 `drop_caches` 后 `live_objects`/`live_nodes` 增量**精确为 `+0`**，`dmesg` 零 `isolview`/`SLUB`/`BUG`/`lockdep` 警告。详见 [`#190` 完整报告](https://github.com/BaoMaoCat/isolview/blob/0a4869664d7de9a33dbd9a0ad8e154eb7456a36f/docs/benchmarks/2026-12-23/README.zh-CN.md)。
 
 所有原始 CSV、测速工具源码与完整补丁均已在 [IsolView 仓库](https://github.com/BaoMaoCat/isolview) 中公开，欢迎复现与审阅。
 

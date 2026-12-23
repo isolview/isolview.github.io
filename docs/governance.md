@@ -18,8 +18,8 @@ IsolView follows an open-source governance model inspired by **SQLite**: **Open 
 | Component | License |
 | --- | --- |
 | Kernel subsystems (`fs/isolview/`, `kernel/isolation*.c`), integration patches, and tools | `GPL-2.0-only` |
-| Android Manager (`com.isolview.manager`) and Rust storage daemon (`isolview-storage`) own source & tests | `AGPL-3.0-only` |
-| Modified `fuser` (`0.22.0`) in `android-app/storage/vendor/fuser` | `MIT` |
+| Android Manager (`com.isolview.manager`), Rust storage daemon (`isolview-storage`), and IsolView's Android Backing reply method & test added in `fuser` | `AGPL-3.0-only` |
+| Upstream `fuser` (`0.22.0`) code in `android-app/storage/vendor/fuser` | `MIT` |
 | Adapted Liquid Glass UI components (`AndroidLiquidGlass` / `Shapes`) | `Apache-2.0` |
 
 ## Disclaimer

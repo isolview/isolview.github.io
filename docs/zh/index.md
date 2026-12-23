@@ -17,6 +17,9 @@ hero:
       text: 基线与定制服务
       link: /zh/services
     - theme: alt
+      text: 下载发布 (v0.2.0-preview)
+      link: https://github.com/BaoMaoCat/isolview/releases/tag/v0.2.0-preview
+    - theme: alt
       text: 查看源码
       link: https://github.com/BaoMaoCat/isolview
 
@@ -33,20 +36,21 @@ features:
 
 <div class="vp-doc" style="max-width: 1152px; margin: 2.5rem auto 0; padding: 0 24px;">
 
-## 参考基线（`#176`）
+## 参考基线（`#190` · `v0.2.0-preview`）
 
 | 组件 | 当前已验证规格 |
 | --- | --- |
-| 内核基线 | Android 14 GKI Linux `6.1.172`（`android14-6.1-2026-06`，基线提交 `492b7ab4e839`） |
+| 内核基线 | Android 14 GKI Linux `6.1.172`（`android14-6.1-2026-06`，基线提交 `492b7ab4e839`，`CONFIG_ISOLVIEW_DEBUG=n`） |
 | 集成补丁范围 | 42 个文件（`fs/isolview/`、`kernel/isolation*.c`、`kernel/pid.c` 及 EROFS / F2FS / SELinux / Quota 最小钩子） |
 | 外部存储进程 | Rust `isolview-storage`（支持 Android `fuse-bpf` Backing 扩展回复） |
-| 管理前端 | Kotlin / Jetpack Compose（`com.isolview.manager`） |
+| 管理前端 | Kotlin / Jetpack Compose（`com.isolview.manager`，`v0.2.0-preview`，多语言支持，101 项单元测试） |
 | 参考验证设备 | Google Pixel 8 Pro（实验性源码预览） |
 
 ## 工程实录与技术支持
 
 - **[为什么不用 OverlayFS？在 Android GKI 内核构建无 Copy-Up 的三层 VFS 视图 →](/zh/engineering/why-not-overlayfs)**
 - **[F2FS 排障实录：抢救 52.4 GB 加密用户数据复盘 →](/zh/engineering/f2fs-debugging)**
+- **[#190 文件视图、FUSE 与并发回收压力测试报告 →](https://github.com/BaoMaoCat/isolview/blob/0a4869664d7de9a33dbd9a0ad8e154eb7456a36f/docs/benchmarks/2026-12-23/README.zh-CN.md)**
 - **[了解定向 GKI 移植与隔离审计环境服务 →](/zh/services)**
 
 </div>
