@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <style>
+    .iv-stroke { stroke: #18181b; }
+    .iv-fill { fill: #18181b; }
+    @media (prefers-color-scheme: dark) {
+      .iv-stroke { stroke: #f4f4f5; }
+      .iv-fill { fill: #f4f4f5; }
+    }
+  </style>
+  <g id="outer-boundary">
+    <path class="iv-stroke" d="M18 89.7V32A14 14 0 0 1 32 18H89.7" stroke-width="11" stroke-linecap="butt" stroke-linejoin="round"/>
+    <path class="iv-stroke" d="M110 38.3V96A14 14 0 0 1 96 110H38.3" stroke-width="11" stroke-linecap="butt" stroke-linejoin="round"/>
+  </g>
+  <g id="inner-core">
+    <path class="iv-fill" d="M52.2 44.5H75.8A7.7 7.7 0 0 1 83.5 52.2V75.8A7.7 7.7 0 0 1 75.8 83.5H52.2A7.7 7.7 0 0 1 44.5 75.8V52.2A7.7 7.7 0 0 1 52.2 44.5Z"/>
+  </g>
+</svg>
