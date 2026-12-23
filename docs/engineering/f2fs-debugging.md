@@ -1,31 +1,31 @@
 ---
-title: "F2FS Hang Postmortem: Peeling Back Four Layers to Rescue Encrypted /data Without Custom Recovery"
+title: "Peeling Back Four F2FS Mount Failures to Rescue Encrypted /data"
 date: 2026-12-22
-description: "On a Pixel 8 Pro with dm-default-key metadata encryption and no third-party recovery, peeling back four F2FS mount failures via UART serial logs and four non-fatal kernel rescue patches to preserve 52.4 GB of user data."
+description: "On a Pixel 8 Pro with dm-default-key metadata encryption and no custom recovery, peeling back four stacked F2FS mount failures via UART serial logs and four one-shot kernel rescue patches to preserve 52.4 GiB of user data."
 ---
 
-# F2FS Hang Postmortem: Peeling Back Four Layers to Rescue Encrypted `/data` Without Custom Recovery
+# Peeling Back Four F2FS Mount Failures to Rescue Encrypted `/data`
 
 **Test Environment:** Pixel 8 Pro (`husky`) / Tensor G3 / Android 14 / F2FS `/data` (with `dm-default-key` metadata encryption)  
 **Kernel Baseline:** GKI `6.1.172` (`android14-11`)  
-**Primary Symptom:** Boot stalls at `post-fs-data`, looping endlessly into `reboot recovery`
+**Primary Symptom:** Boot stalls at `post-fs-data`, looping into `reboot recovery`
 
-> **Annotation Convention:** `[Evidence]` = directly supported by UART serial logs, kernel source, or runtime measurements; `[Hypothesis]` = reasoned inference grounded in evidence (with explicit falsification criteria); `[Unknown]` = lacking direct evidence and pending further verification.
+> **Annotation Convention:** `[Evidence]` = directly observed in UART serial logs, kernel source, or runtime measurements; `[Hypothesis]` = reasoned inference grounded in evidence (with explicit falsification or discrimination criteria); `[Unknown]` = lacking direct evidence and left unverified.
 
 ---
 
 ## 1. Symptoms & Dilemma `[Evidence]`
 
-After an unexpected interruption, the device could no longer boot into Android. Capturing early boot output over UART serial showed the system aborting at `post-fs-data` on every attempt:
+After an unexpected interruption, the device could no longer boot into Android. Capturing early boot output over UART serial showed `init` aborting at `post-fs-data` on every attempt:
 
 ```text
 init: Exec service failed, status 25: Rebooting into recovery, reason: init_user0_failed
 reboot: Restarting system with command 'recovery'
 ```
 
-The immediate surface cause was straightforward: mounting `/data` failed, causing every subsequent `mkdir /data/*` call to return `EROFS`, which triggered `init_user0_failed` and trapped the device in a `reboot recovery` loop.
+The immediate trigger was straightforward: mounting `/data` failed, so subsequent `mkdir /data/*` calls fell through to the read-only root filesystem and returned `EROFS`. That triggered `init_user0_failed` and trapped the device in a `reboot recovery` loop.
 
-On modern Android devices, this failure mode is particularly unforgiving: `/data` is protected by `dm-default-key` metadata encryption, no third-party recovery is available, and stock recovery leaves virtually no option besides retrying boot or performing a factory reset. To diagnose the root cause and recover tens of gigabytes of data intact, I instrumented the kernel over iterative builds with UART logging and peeled back four stacked mount failures.
+On modern Android devices, this failure mode is unforgiving: `/data` is protected by `dm-default-key` metadata encryption, no custom recovery is available, and stock recovery offers little beyond retrying boot or performing a factory reset. To diagnose what happened and pull tens of gigabytes of user data off the phone intact, I instrumented the kernel across iterative builds with UART logging and peeled back four stacked mount failures.
 
 ---
 
@@ -33,20 +33,20 @@ On modern Android devices, this failure mode is particularly unforgiving: `/data
 
 ### Observation & Diagnosis `[Evidence]`
 
-First, I ruled out obvious static filesystem corruption: `fsck.f2fs` scanned all 11.7M blocks and reported **no structural errors**. Yet the kernel's `mount()` still returned `-EIO`—with **not a single F2FS error line** printed over UART.
+First, I checked for obvious static filesystem corruption: `fsck.f2fs` scanned 11.7M blocks and reported **no structural errors**. Yet the kernel's `mount()` still returned `-EIO`—with **no F2FS error line** printed over UART for the failing branch.
 
-Inserting step markers across `f2fs_fill_super()` isolated the failure to `f2fs_recover_orphan_inodes()`. Inspecting the source revealed the exact reason for the silent failure:
+Adding step markers across `f2fs_fill_super()` isolated the abort to `f2fs_recover_orphan_inodes()`. Reading the source showed why the failure left no trace in the serial log:
 
 ```c
 // fs/f2fs/super.c (original code)
 err = f2fs_recover_orphan_inodes(sbi);
 if (err)
-    goto free_meta;    // Silent jump; no error message logged
+    goto free_meta;    // Silent jump on this failure path
 ```
 
-Reading the on-disk metadata showed the checkpoint state as `283 : allow_nocrc nat_bits orphan_inodes unmount`—the orphan inode flag remained set, and `recover_orphan_inode()` returns `-EIO` directly when an orphan inode's node block was not cleanly cleared (`fs/f2fs/checkpoint.c:923-925`).
+Inspecting the on-disk checkpoint metadata at this stage showed state `283` (hex `0x283`: `allow_nocrc nat_bits orphan_inodes unmount`). The `orphan_inodes` flag remained set, and `recover_orphan_inode()` returned `-EIO` when an orphan inode could not be cleanly recovered (`fs/f2fs/checkpoint.c:923-925`).
 
-### Rescue Patch `[Evidence]`
+### Rescue Patch & Trade-Off `[Evidence]`
 
 ```c
 err = recover_orphan_inode(sbi, ino);
@@ -57,7 +57,9 @@ if (err) {
 }
 ```
 
-**Takeaway:** Jumping to `free_meta` without logging creates a major debugging blind spot. Kernel F2FS mount failure paths should log an error by default rather than exiting silently.
+Skipping an unrecoverable orphan entry lets mount proceed, at the potential cost of leaving orphaned inode/block metadata unreclaimed until a later wipe or repair.
+
+**Takeaway:** Returning to `free_meta` without logging creates an immediate debugging blind spot. Even when mount stays strict, F2FS mount failure paths should generally emit an `f2fs_err` line on every abort branch.
 
 ---
 
@@ -65,23 +67,23 @@ if (err) {
 
 ### Observation & Diagnosis
 
-Once the broken orphan inode recovery was skipped, mount progressed further and immediately hit a second blocker `[Evidence]`:
+Once the failing orphan recovery was bypassed, mount progressed further and immediately hit a second gate `[Evidence]`:
 
 ```text
 step: recover_fsync_data done (-22)    // -EINVAL
 Cannot recover all fsync data errno=-22
 ```
 
-My initial intuition was that the fsync node chain (roll-forward log) had been corrupted during the abrupt interruption `[Hypothesis]`, causing `f2fs_recover_fsync_data()` replay to fail with `-EINVAL` and again trigger `goto free_meta` `[Evidence]`.
+My first guess was that the fsync roll-forward node chain had been corrupted during the abrupt interruption `[Hypothesis]`, causing `f2fs_recover_fsync_data()` to fail with `-EINVAL` and abort to `free_meta` `[Evidence]`.
 
-Closer inspection uncovered a **critical finding** `[Evidence]`: using `dump.f2fs` alongside raw block reads to inspect the tail blocks of all three node segments and parse their node footers showed **zero blocks carrying the `FSYNC` flag**—the fsync chain itself was empty. Thus `-22` did not come from a corrupted chain link, but from another validation check along the recovery path failing (such as the `cp_ver` check inside `is_recoverable_dnode()`).
+Closer inspection ruled out the simplest version of that guess `[Evidence]`: using `dump.f2fs` alongside raw block reads to examine the tail blocks of all three node segments and parse their node footers showed **zero blocks carrying the `FSYNC` flag**—no active fsync chain was found there. The exact return site producing `-22` along the recovery path was not traced line-by-line `[Unknown]`, so it remains unverified whether `-EINVAL` came from another validation check, a metadata error earlier in the chain, or a separate branch inside `f2fs_recover_fsync_data()`.
 
 **What originally interrupted the write? `[Unknown]`**  
 Because subsequent reboots overwrote `ramoops`, no first-hand log from the original crash survived. Candidate triggers include:
 
-* Kernel panic (the `isolview` development source being tested at the time had a documented risk of recursive stack overflow causing an empirically observed panic, though no panic log from this specific incident exists)
+* Kernel panic (the `isolview` development branch under test at the time had a known recursive stack-overflow bug observed in a separate run, though no panic log links it to this incident)
 * Watchdog reset or power anomaly
-* `fastboot` reset / long-press power button (`Reboot reason: 0xcccc`, corresponding to a forced power-button reset, appeared in one UART log, though it cannot be confirmed as the initial event that triggered corruption)
+* Forced power-button reset (`Reboot reason: 0xcccc` appeared in one UART log on this device, though it cannot be confirmed as the initial event that started the corruption)
 * A bug in F2FS's own write path
 
 ### Rescue Patch & Trade-Off
@@ -95,61 +97,61 @@ if (err < 0) {
 }
 ```
 
-* **Modified semantics `[Evidence]`:** Log the failure, mark `need_fsck = true`, and zero the return code so mount can proceed.
-* **Potential cost `[Hypothesis]`:** At most drops fsync writes issued between the last checkpoint and the crash (typically a window of seconds), leaving pre-checkpoint committed data intact *(falsification criterion: invalidated if post-recovery inspection reveals data loss outside that window)*.
+* **Modified semantics `[Evidence]`:** Log the failure, set `need_fsck = true`, and zero the return code so mount can continue.
+* **Potential cost `[Hypothesis]`:** Drops uncheckpointed fsync writes issued since the last checkpoint (brief under ordinary checkpointing, though potentially longer when `checkpoint=fs` / `checkpoint=disable` defers checkpoints), leaving pre-checkpoint committed data intact *(falsification criterion: invalidated if post-recovery verification shows missing data committed prior to the last checkpoint)*.
 
 ---
 
-## 4. Layer 3: `f2fs_disable_checkpoint` Triggering an Infinite GC Hang
+## 4. Layer 3: `f2fs_disable_checkpoint` Hanging Inside `f2fs_gc()`
 
 ### Observation & Diagnosis `[Evidence]`
 
-After letting `fsync` recovery pass, the device neither logged an error nor rebooted—it **hung indefinitely** inside `f2fs_disable_checkpoint()`.
+After letting `fsync` recovery pass, the device neither logged an error nor rebooted—it hung inside `f2fs_disable_checkpoint()`.
 
-Adding `dc:` tracepoints inside the function captured the exact stall:
+Adding `dc:` tracepoints inside the function isolated the stall:
 
 ```text
-dc: get_unusable_blocks done (1738315)    // ~1.73M accumulated unusable_blocks
+dc: get_unusable_blocks done (1738315)    // ~6.6 GiB of accumulated unusable blocks
 dc: gc_enter
 dc: gc_exit (0)                           // Round 1 succeeded
 dc: gc_enter
 dc: gc_exit (0)                           // Round 2 succeeded
-dc: gc_enter                              // Round 3 entered and never returned
+dc: gc_enter                              // Round 3 entered and did not return
 ```
 
-Measurements proved the stall was an **indefinite hang inside `f2fs_gc()`**, not a slow loop: capping the outer loop to at most 10 GC rounds had zero effect, because the loop counter only increments after `f2fs_gc()` returns.
+The stall was a hang inside `f2fs_gc()`, not simply a runaway retry loop: capping the outer loop to at most 10 GC rounds had no effect, because the loop counter only increments after `f2fs_gc()` returns.
 
 **Why does Android boot enter `f2fs_disable_checkpoint()` at all? `[Evidence]`**  
-`/data` carries `checkpoint=fs` in fstab `fs_mgr_flags`. At mount time, Android's `fs_mgr` dynamically translates this into the F2FS mount option `checkpoint=disable:0%` (disabling automatic kernel checkpointing so `vdc checkpoint` can manage it explicitly). Tracing `parse_options()` captured the exact mount option string:
+`/data` carries `checkpoint=fs` in fstab `fs_mgr_flags`. At mount time, Android's `fs_mgr` translates this into the F2FS mount option `checkpoint=disable:0%` so checkpointing is temporarily paused until `vdc checkpoint` commits or rolls back changes after boot. Tracing `parse_options()` captured the exact option string:
 
 ```text
 raw="...,checkpoint_merge,compress_cache,nodiscard,checkpoint=disable:0%"
 ```
 
-**Where exactly inside `f2fs_gc()` did it hang? `[Unknown]`**  
-So far, we only confirmed that round 3 never returns, without pinpointing the exact lock or instruction. Candidate causes include:
+**Where inside `f2fs_gc()` did round 3 stall? `[Unknown]`**  
+The trace only shows that round 3 did not return; no task stack dump (`sysrq-w` / hung-task trace) was captured to pinpoint the exact lock or loop. Candidate causes include:
 
-* Entering an infinite loop on a corrupted node or SIT metadata block
-* Lock deadlock (e.g., `gc_lock` / `cp_global_sem`)
-* Permanent underlying I/O wait (though the block layer logged zero errors)
+* An infinite loop over corrupted node or SIT metadata
+* Lock contention or deadlock (e.g., `gc_lock` / `cp_global_sem`)
+* A stalled underlying I/O wait (though the block layer logged no errors)
 
 ### Rescue Patch `[Evidence]`
 
 ```c
-goto skip_gc;    // Skip emergency GC and proceed directly to write_checkpoint
+goto skip_gc;    // Skip emergency GC and continue past the wedged pass
 ```
 
-In a data-rescue context, GC is a space-reclamation and performance mechanism rather than a correctness prerequisite for mounting; when ample free space remains, bypassing a wedged GC pass is an acceptable escape move.
+In a one-shot rescue context with ample free space remaining, bypassing a wedged GC pass is an acceptable escape move—though leaving those ~1.73M `unusable_blocks` uncollected directly sets up the fourth gate below.
 
 ---
 
-## 5. Layer 4: `f2fs_write_checkpoint` Returning `-EAGAIN` (`-11`)
+## 5. Layer 4: Checkpoint Pause Returning `-EAGAIN` (`-11`)
 
 ### Observation & Graceful Degradation `[Evidence]`
 
-With GC skipped, the ~1.73M accumulated `unusable_blocks` remained uncollected. Immediately afterward, `f2fs_write_checkpoint()` saw too many unusable blocks and returned `-11` (`-EAGAIN`), nearly triggering `goto free_meta` once again and undoing the previous three layers of progress.
+With GC skipped, the ~1.73M accumulated `unusable_blocks` remained uncollected. Immediately afterward, the checkpoint-pause path saw `-11` (`-EAGAIN`), which would otherwise abort mount back to `free_meta` and undo the previous three layers of progress.
 
-Converting this failure into graceful degradation—logging the error while retaining the previous checkpoint mode—kept boot moving forward:
+Degrading gracefully—logging the error while retaining the previous checkpoint mode—allowed mount to finish:
 
 ```text
 [    5.516177] F2FS-fs (dm-64): checkpoint pause failed (-11), retaining previous mode
@@ -157,24 +159,24 @@ Converting this failure into graceful degradation—logging the error while reta
 
 ---
 
-## 6. Full Root-Cause Chain & Rescue Patch Summary
+## 6. Full Failure Chain & Rescue Patch Summary
 
-All four obstacles nested like onion layers—none of the deeper failures became visible until the layer above it was bypassed:
+All four blockers nested like onion layers—none of the deeper gates became visible until the one above it was bypassed:
 
 ```text
 [Unknown] Initial abrupt interruption (panic / watchdog / power anomaly / forced reset, etc.)
    ↓
-[Evidence] F2FS metadata enters an inconsistent state (stale orphan flag + fsync recovery error + SIT type mismatch)
+[Evidence] F2FS enters an inconsistent on-disk state (stale orphan flag + fsync recovery error + large unusable_blocks count)
    ↓
-[Evidence] Contradictory checkpoint flags: allow_nocrc + orphan_inodes + unmount
+[Evidence] Initial checkpoint snapshot shows state 0x283 (allow_nocrc, nat_bits, orphan_inodes, unmount)
    ↓
-[Evidence] Mount path hits four consecutive gates:
+[Evidence] Mount hits four consecutive gates:
   1. recover_orphan_inodes  → returns -EIO (silent goto free_meta)
-  2. recover_fsync_data     → returns -EINVAL (goto free_meta)
-  3. disable_checkpoint     → checkpoint=disable:0% triggers f2fs_gc hang on round 3
-  4. write_checkpoint       → returns -EAGAIN (-11) after GC is skipped
+  2. recover_fsync_data     → returns -EINVAL (aborts mount)
+  3. disable_checkpoint     → checkpoint=disable:0% invokes f2fs_gc(), which stalls on round 3
+  4. checkpoint pause path  → returns -EAGAIN (-11) after GC is skipped
    ↓
-[Evidence] Any single blocker aborts mount → /data unusable (EROFS) → init_user0_failed → reboot recovery loop
+[Evidence] Any single abort leaves /data unmounted → mkdir /data/* hits EROFS → init_user0_failed → reboot recovery loop
 ```
 
 Summary of the **four non-fatal rescue patches** that restored boot:
@@ -182,15 +184,15 @@ Summary of the **four non-fatal rescue patches** that restored boot:
 | Target File | Modification | Rescue Semantics |
 | :--- | :--- | :--- |
 | `fs/f2fs/checkpoint.c` | Log and `continue` when `recover_orphan_inode` fails | Skip unrecoverable orphan inode entries |
-| `fs/f2fs/super.c` | Log and set `err = 0` when `recover_fsync_data` fails | Forfeit minimal crash-window fsync data to preserve the volume |
-| `fs/f2fs/super.c` | Skip GC in `f2fs_disable_checkpoint` (`goto skip_gc`) | Bypass the indefinite round-3 hang inside `f2fs_gc` |
+| `fs/f2fs/super.c` | Log and set `err = 0` (with `need_fsck = true`) when `recover_fsync_data` fails | Trade uncheckpointed crash-window writes to preserve the volume |
+| `fs/f2fs/super.c` | Skip GC in `f2fs_disable_checkpoint` (`goto skip_gc`) | Bypass the round-3 stall inside `f2fs_gc` |
 | `fs/f2fs/super.c` | Gracefully degrade when checkpoint pause returns `-EAGAIN` (`-11`) | Retain previous checkpoint mode so mount completes |
 
 ---
 
-## 7. On-Device Observations & Long-Term Risk: Why This Is Strictly an "Escape Hatch" `[Evidence]`
+## 7. On-Device Observations & Long-Term Risk: Strictly an "Escape Hatch" `[Evidence]`
 
-With graceful degradation in place, the device cleared `init_user0` and completed Android boot. UART diagnostics captured the full sequence:
+With graceful degradation in place, the device cleared `init_user0` and completed Android boot. UART logs from the rescue boot captured the sequence (note that the checkpoint state captured here is `0x46` rather than the earlier `0x283` snapshot, and `unusable_blocks` had grown further):
 
 ```text
 [    5.440503] fsck.f2fs: Info: checkpoint state = 46 :  crc compacted_summary orphan_inodes sudden-power-off
@@ -201,33 +203,33 @@ With graceful degradation in place, the device cleared `init_user0` and complete
 [   15.466006] init: processing action (sys.boot_completed=1)
 ```
 
-Cross-checking `dump.f2fs -d 1 /dev/block/mapper/userdata` with runtime metrics under `/sys/fs/f2fs/dm-64/` revealed the real health of the volume:
+Cross-checking `dump.f2fs -d 1 /dev/block/mapper/userdata` with runtime metrics under `/sys/fs/f2fs/dm-64/` showed the volume's actual state:
 
 | Metric | Observed Value | Interpretation |
 | :--- | :--- | :--- |
-| `valid_block_count` | `13,740,078` | ~**52.4 GB** of valid data (`df` reports `53G / 110G`, `49%`); user files preserved intact |
-| `free_segment_count` | `23,869` (sysfs `23,868`) | ~**46.6 GB** free space; ample headroom in the short term |
+| `valid_block_count` | `13,740,078` | ~**52.4 GiB** of valid data (`df` reports `53G / 110G`, `49%`); user files preserved |
+| `free_segment_count` | `23,869` (sysfs `23,868`) | ~**46.6 GiB** free space; comfortable short-term headroom |
 | `dirty_segments` / `gc_urgent` | `6,908` / `0` | Large pool of dirty segments with urgent GC inactive |
-| `ckpt_flags` / `orphan_num` | `0x46` / `0` | No orphan inodes left, yet `orphan_inodes` and `sudden-power-off` flags persist |
-| `unusable_blocks` trend | `1,738,315` → `2,129,545` | Unreclaimed blocks grew from `6.6 GB` to `8.1 GB` (**net `+1.5 GB`**) |
+| `ckpt_flags` / `orphan_num` | `0x46` / `0` | Zero orphan entries reported, though `orphan_inodes` and `sudden-power-off` flags persisted |
+| `unusable_blocks` trend | `1,738,315` → `2,129,545` | Unreclaimed blocks grew from ~`6.6 GiB` to ~`8.1 GiB` (**net `+1.5 GiB`**) |
 
-These numbers eliminate any illusion that the filesystem will "self-heal" after booting:
+These measurements make it unlikely that the volume will self-heal simply by booting:
 
-1. **`checkpoint=disable` continues failing with `-11` (`-EAGAIN`):** Booting succeeds solely because of kernel-side graceful degradation. The filesystem never commits a clean checkpoint state; flashing back the stock kernel immediately restores the recovery bootloop.
-2. **Unusable blocks keep accumulating:** Between initial diagnosis and follow-up verification, `unusable_blocks` grew by another `1.5 GB`. While `46.6 GB` of free space provides a comfortable backup window, running daily on rescue patches indefinitely only compounds latent risk.
-3. **A modern Android design dead-end:** Combining `dm-default-key` metadata encryption with the absence of custom recovery leaves stock tooling unable to either decrypt offline or repair online. In practice, the only two options are **temporarily riding the rescue kernel** or **backing up all 52.4 GB right now, performing a factory reset, and flashing back a clean kernel**.
+1. **`checkpoint=disable` continues failing with `-11` (`-EAGAIN`):** Boot succeeds only because of the rescue degradation. The volume is not settling into a clean checkpoint state, and flashing back the stock kernel brings the recovery loop back.
+2. **Unusable blocks keep climbing:** Between the earlier trace and the later verification boot, `unusable_blocks` grew by another ~1.5 GiB. While ~46.6 GiB of free space buys ample time to back up, running daily on rescue patches indefinitely compounds latent risk.
+3. **A practical dead-end on stock Android tooling:** Pairing `dm-default-key` metadata encryption with no custom recovery leaves stock tooling unable to decrypt offline or repair this mount path online. The practical options are temporarily booting on the rescue kernel, or backing up the 52.4 GiB of data, performing a factory reset, and flashing back a clean kernel.
 
-Treat these patches strictly as a **One-Shot Rescue Patch (escape hatch)**—their true value is buying back the window to cleanly extract tens of gigabytes of data when the stock boot chain offers nothing but a blind wipe.
+Treat these patches strictly as a **one-shot rescue escape hatch**—their value is buying a window to copy data off cleanly when the stock boot chain only offers a wipe.
 
 ---
 
 ## 8. Postmortem Lessons & Extended Observations
 
-1. **Silent failures are the worst debugging enemy `[Evidence]`:** Three of the four gates jumped straight to `free_meta` with no explicit log line; without UART serial and manual source instrumentation, root-causing would have been nearly impossible. Even without relaxing mount strictness, F2FS mount failure paths should log `f2fs_err` by default.
-2. **Passing `fsck` does not guarantee a successful kernel mount `[Evidence]`:** `fsck.f2fs` focuses on static structural consistency across SIT/NAT/SSA tables, whereas kernel mount additionally runs orphan cleanup, fsync replay, `checkpoint=disable`-triggered emergency GC, and checkpoint writes—none of which standard `fsck` exercises in full.
-3. **`checkpoint=disable` may widen the blast radius `[Hypothesis]`:** Disabling automatic checkpointing extends uncommitted windows and increases emergency GC pressure *(falsification criterion: invalidated if identical GC hangs reproduce at comparable frequency on F2FS volumes without `checkpoint=disable`)*.
-4. **GC may lack a fault-tolerant bailout on anomalous metadata `[Hypothesis]`:** `f2fs_gc` hung permanently on round 3 instead of returning an error code; whether this was a lock deadlock or a bad-block spin remains unconfirmed *(falsification criterion: adding an internal timeout inside `f2fs_gc` that exits cleanly would point toward lock contention/deadlock over a pure metadata infinite loop)*.
-5. **Debug complex filesystems like peeling an onion `[Evidence]`:** Deep filesystem failures are rarely single-point faults. Fixing one layer routinely uncovers a second and third; structured per-build instrumentation beats guesswork every time.
+1. **Silent aborts and hangs slow diagnosis drastically `[Evidence]`:** Layer 1 exited to `free_meta` with no error line, and Layer 3 hung inside `f2fs_gc()` with no output. Without UART serial logging and step-by-step instrumentation, the full four-layer chain would have been very hard to isolate.
+2. **Passing `fsck.f2fs` does not guarantee a kernel mount `[Evidence]`:** Boot-time/offline `fsck.f2fs` focuses on static structural consistency across metadata tables, whereas kernel mount also runs orphan recovery, fsync replay, `checkpoint=disable`-triggered emergency GC, and checkpoint writes—paths that standard `fsck.f2fs` checks do not exercise in full.
+3. **`checkpoint=disable` may widen the blast radius `[Hypothesis]`:** Deferring checkpoints extends uncommitted windows and increases emergency GC pressure *(falsification criterion: weakened if comparable GC hangs occur at similar rates on F2FS volumes without `checkpoint=disable`)*.
+4. **`f2fs_gc()` may lack a clean bailout on anomalous metadata `[Hypothesis]`:** Round 3 stalled instead of returning an error code, though lock deadlock vs. metadata-driven loop remains unresolved *(discrimination test: capturing a hung-task or `sysrq-w` stack dump over UART distinguishes a CPU-bound runnable loop from a `D`-state wait on a mutex, rwsem, or I/O)*.
+5. **Debug stacked filesystem failures like peeling an onion `[Evidence]`:** Deep filesystem mount failures are often compound rather than single-point faults. Bypassing one layer exposes the next, and controlled per-build instrumentation beats guesswork.
 
 ---
 
@@ -237,20 +239,21 @@ Treat these patches strictly as a **One-Shot Rescue Patch (escape hatch)**—the
 
 | Tool / Method | Purpose |
 | :--- | :--- |
-| UART serial logging | Continuous boot log capture (the only reliable channel during a kernel hang) |
+| UART serial logging | Continuous early-boot log capture (the only reliable channel during a hang) |
 | `f2fs_fill_super` step tracepoints | Pinpointing exact mount abort stages |
-| `dc:` internal tracepoints | Isolating the round-3 `f2fs_gc` hang inside `f2fs_disable_checkpoint` |
+| `dc:` internal tracepoints | Isolating the round-3 `f2fs_gc` stall inside `f2fs_disable_checkpoint` |
 | `dump.f2fs -d 1` / `-b <blkaddr>` | Inspecting superblock, checkpoint, curseg, and individual node blocks |
-| Raw block node-footer parsing | Manually verifying `next_blkaddr`, `flag`, and `cp_ver` |
-| `fsck.f2fs` | Offline user-space static consistency verification |
+| Raw block node-footer parsing | Manually checking `next_blkaddr`, `flag`, and `cp_ver` |
+| `fsck.f2fs` | Offline user-space static consistency check |
 
 ### Open Questions Left for Future Verification
 
 1. **What originally triggered the metadata corruption?** `[Unknown]` `ramoops` was overwritten, leaving no first-hand crash log.
-2. **What is the exact low-level mechanism behind the round-3 `f2fs_gc` hang?** `[Unknown]` Still unverified whether it is a lock deadlock or a metadata-induced infinite loop.
-3. **How did 1.73M `unusable_blocks` accumulate?** `[Hypothesis]` Likely compounded by long-term churn and abnormal shutdowns, but lacks quantitative attribution.
-4. **Is there a causal link between `checkpoint=disable:0%` and this corruption rate?** `[Hypothesis]` Not yet validated via controlled experiments.
+2. **What caused round 3 of `f2fs_gc()` to stall?** `[Unknown]` Still unresolved between a lock deadlock and a metadata-induced loop without a task stack dump.
+3. **Why did `ckpt_flags` shift from `0x283` to `0x46` with `orphan_num=0` while `orphan_inodes` stayed set?** `[Unknown]` Likely reflects different checkpoint packs or writes between capture points, pending raw-log comparison.
+4. **How did ~1.73M `unusable_blocks` accumulate?** `[Hypothesis]` Likely compounded by long-term churn and abnormal shutdowns, without quantitative attribution.
+5. **Is there a causal link between `checkpoint=disable:0%` and this failure mode?** `[Hypothesis]` Not yet tested with controlled experiments.
 
 ---
 
-*Epilogue: This investigation took roughly 8 hours across 5 UART captures, 4 kernel build-and-flash cycles, and over 20 kernel tracepoints. If you ever find yourself trapped in an encrypted F2FS bootloop without custom recovery, I hope this writeup serves as a last-resort escape hatch for your data.*
+*Epilogue: This investigation took roughly 8 hours across 5 UART captures, 4 kernel build-and-flash cycles, and over 20 kernel tracepoints. If you ever find yourself stuck in an encrypted F2FS bootloop without custom recovery, I hope this writeup serves as a last-resort escape hatch for your data.*
